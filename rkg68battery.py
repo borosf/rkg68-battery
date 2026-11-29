@@ -73,11 +73,61 @@ def open_path(path):
     return dev
 
 
+def send_feature(dev, report_id, payload, length=2050):
+    report = bytearray(length)
+    report[0] = report_id
+    report[1 : 1 + len(payload)] = payload
+    return dev.send_feature_report(bytes(report))
+
+
 def send(dev, payload):
     report = bytearray(REPORT_LEN)
     report[0] = REPORT_ID
     report[1 : 1 + len(payload)] = payload
     return dev.send_feature_report(bytes(report))
+
+
+def cmd_handshake(infos):
+    """Replicates the updater's exchange (from disassembly of
+    K916RK837Three-modeS10.19):
+        SET_FEATURE 05 52 F0 FC 04
+        GET_FEATURE 05 72 ... -> reply[2] should be 0x61 (ack)
+    The board only answers reads after this command."""
+    entered = False
+    for info in infos:
+        label = (f"if{info.get('interface_number')} "
+                 f"pg{info.get('usage_page'):04X}:us{info.get('usage'):04X}")
+        try:
+            dev = open_path(info["path"])
+        except OSError as e:
+            print(f"{label}: open failed ({e})")
+            continue
+        try:
+            send_feature(dev, 0x05, bytes([0x52, 0xF0, 0xFC, 0x04]))
+            time.sleep(0.05)
+            reply, err = read_feature_raw(dev, 0x05)
+            if reply:
+                entered = True
+                ack = "ACK 0x61 (updater's expected reply)" if len(reply) > 2 and reply[2] == 0x61 else "no ack"
+                print(f"{label}: REPLY ({len(reply)}B) {hexdump(reply[:64])} -> {ack}")
+                print("\nCandidate battery bytes:")
+                hits = [f"byte {i} = {b}% (0x{b:02X})" for i, b in enumerate(reply[1:], 1) if 0 < b <= 100]
+                print("  " + "; ".join(hits) if hits else "  none found")
+            else:
+                print(f"{label}: no reply ({err})")
+        except OSError as e:
+            print(f"{label}: error ({e})")
+        finally:
+            dev.close()
+        if entered:
+            break
+    if not entered:
+        print("No interface answered the updater handshake.")
+    print("\nIf the keyboard stopped typing, unplug it and flip the power")
+    print("switch to recover. Then rerun this command with a fresh read.")
+    return 0
+
+
 
 
 LAST_ERROR = None
@@ -235,10 +285,10 @@ def cmd_send(infos, hexstr):
 
 def main():
     p = argparse.ArgumentParser(description="RKG68 battery reader")
-    p.add_argument("command", choices=["get", "probe", "listen", "send", "fwinfo"],
+    p.add_argument("command", choices=["get", "probe", "listen", "send", "fwinfo", "handshake"],
                    help="get: read status | probe: scan readable reports | "
                         "listen: capture traffic | send: raw experiment | "
-                        "fwinfo: show descriptors")
+                        "fwinfo: show descriptors | handshake: updater-style query")
     p.add_argument("--seconds", type=int, default=30, help="listen duration")
     p.add_argument("--payload", help="hex payload for 'send' (without report ID)")
     args = p.parse_args()
@@ -275,6 +325,8 @@ def main():
 
     if args.command == "fwinfo":
         return cmd_fwinfo(wired)
+    if args.command == "handshake":
+        return cmd_handshake(wired)
     if args.command == "listen":
         return cmd_listen(wired, args.seconds)
     if args.command == "send":
