@@ -117,31 +117,50 @@ def cmd_get(dev):
         print("  none found")
     print("\nIf this looks ambiguous, use the 'listen' workflow:")
     print("  1. python rkg68battery.py listen")
-    print("  2. open the official RK software and its battery screen")
+    print("  2. toggle charging, lighting, or the official RK software's battery screen")
     print("  3. stop the listener and share the log")
     return 0
 
 
-def cmd_listen(dev, seconds):
-    print(f"Listening on the configuration channel for {seconds}s...")
-    print("Now open the official RK software battery screen (or replug the keyboard).")
-    dev.set_nonblocking(True)
+def cmd_listen(infos, seconds):
+    print(f"Listening on ALL keyboard interfaces for {seconds}s...")
+    print("This board is write-only on the config channel, so battery data, if any,")
+    print("arrives as input reports on the vendor (0xFF00) collections.")
+    print("While listening: replug the cable, toggle the power switch, charge,")
+    print("or open the official RK software battery screen.")
+    handles = []
+    for info in infos:
+        try:
+            d = open_path(info["path"])
+            d.set_nonblocking(True)
+            label = (f"if{info.get('interface_number')} "
+                     f"pg{info.get('usage_page'):04X}:us{info.get('usage'):04X}")
+            handles.append((label, d))
+        except OSError:
+            pass
+    if not handles:
+        print("Could not open any interface.")
+        return 1
+    print(f"Watching {len(handles)} interface(s): " + ", ".join(l for l, _ in handles))
     deadline = time.monotonic() + seconds
     seen = 0
     while time.monotonic() < deadline:
-        data = get_feature(dev)
-        if data is None:
+        got = False
+        for label, d in handles:
             try:
-                data = dev.read(REPORT_LEN, timeout_ms=200)
+                data = d.read(64, timeout_ms=50)
             except OSError:
-                pass
-        if data:
-            seen += 1
-            ts = time.strftime("%H:%M:%S")
-            print(f"[{ts}] ({len(data)}B) {hexdump(data)}")
-        else:
-            time.sleep(0.2)
-    print(f"\nCaptured {seen} report(s). Share this output to map the battery command.")
+                data = []
+            if data:
+                got = True
+                seen += 1
+                ts = time.strftime("%H:%M:%S")
+                print(f"[{ts}] {label} ({len(data)}B) {hexdump(data)}")
+        if not got:
+            time.sleep(0.05)
+    for _, d in handles:
+        d.close()
+    print(f"\nCaptured {seen} report(s). Share this output to map the battery data.")
     return 0
 
 
@@ -165,16 +184,43 @@ def cmd_probe(dev):
     return 0
 
 
-def cmd_send(dev, hexstr):
+def cmd_send(infos, hexstr):
     payload = bytes.fromhex(hexstr.replace(" ", ""))
     print(f"Sending feature report: 0A {hexdump(payload)}")
-    send(dev, payload)
-    time.sleep(0.3)
-    data = get_feature(dev, REPORT_ID) or get_feature(dev, 0x00)
+    handles = []
+    for info in infos:
+        try:
+            d = open_path(info["path"])
+            d.set_nonblocking(True)
+            label = (f"if{info.get('interface_number')} "
+                     f"pg{info.get('usage_page'):04X}:us{info.get('usage'):04X}")
+            handles.append((label, d))
+        except OSError:
+            pass
+    config = next((d for _, d in handles), None)
+    if config is None:
+        print("Could not open the device.")
+        return 1
+    send(config, payload)
+    print("Watching all interfaces for replies (2s)...")
+    deadline = time.monotonic() + 2
+    seen = 0
+    while time.monotonic() < deadline:
+        for label, d in handles:
+            try:
+                data = d.read(64, timeout_ms=50)
+            except OSError:
+                data = []
+            if data:
+                seen += 1
+                print(f"  <- {label} ({len(data)}B) {hexdump(data)}")
+    data = get_feature(config, REPORT_ID) or get_feature(config, 0x00)
     if data:
-        print(f"Reply: {hexdump(data)}")
-    else:
-        print("No feature-report reply.")
+        print(f"Feature reply: {hexdump(data)}")
+    for _, d in handles:
+        d.close()
+    if not seen:
+        print("No input-report reply observed.")
     return 0
 
 
@@ -203,27 +249,27 @@ def main():
               f"usage_page={info.get('usage_page')} usage={info.get('usage')} "
               f"interface={info.get('interface_number')}")
 
-    target = open_config_interface(wired)
-    try:
-        dev = open_path(target["path"])
-    except OSError as e:
-        print(f"Could not open the device: {e}")
-        return 1
-
-    try:
-        if args.command == "get":
-            return cmd_get(dev)
-        if args.command == "probe":
+    if args.command in ("get", "probe"):
+        target = open_config_interface(wired)
+        try:
+            dev = open_path(target["path"])
+        except OSError as e:
+            print(f"Could not open the device: {e}")
+            return 1
+        try:
+            if args.command == "get":
+                return cmd_get(dev)
             return cmd_probe(dev)
-        if args.command == "listen":
-            return cmd_listen(dev, args.seconds)
-        if args.command == "send":
-            if not args.payload:
-                print("'send' needs --payload HEX")
-                return 1
-            return cmd_send(dev, args.payload)
-    finally:
-        dev.close()
+        finally:
+            dev.close()
+
+    if args.command == "listen":
+        return cmd_listen(wired, args.seconds)
+    if args.command == "send":
+        if not args.payload:
+            print("'send' needs --payload HEX")
+            return 1
+        return cmd_send(wired, args.payload)
 
 
 if __name__ == "__main__":
