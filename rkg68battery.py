@@ -93,7 +93,14 @@ def cmd_handshake(infos):
         SET_FEATURE 05 52 F0 FC 04
         GET_FEATURE 05 72 ... -> reply[2] should be 0x61 (ack)
     The board only answers reads after this command."""
-    entered = False
+    def devset():
+        return {(i["vendor_id"], i["product_id"], i.get("interface_number"),
+                 i.get("usage_page"), i.get("usage"), i.get("serial_number"))
+                for i in hid.enumerate()}
+
+    before = devset()
+    print(f"Baseline: {len(before)} HID device entries.")
+    sent = False
     for info in infos:
         label = (f"if{info.get('interface_number')} "
                  f"pg{info.get('usage_page'):04X}:us{info.get('usage'):04X}")
@@ -104,23 +111,32 @@ def cmd_handshake(infos):
             continue
         try:
             send_feature(dev, 0x05, bytes([0x52, 0xF0, 0xFC, 0x04]))
-            time.sleep(0.05)
-            reply, err = read_feature_raw(dev, 0x05)
-            if reply:
-                entered = True
-                ack = "ACK 0x61 (updater's expected reply)" if len(reply) > 2 and reply[2] == 0x61 else "no ack"
-                print(f"{label}: REPLY ({len(reply)}B) {hexdump(reply[:64])} -> {ack}")
-                print("\nCandidate battery bytes:")
-                hits = [f"byte {i} = {b}% (0x{b:02X})" for i, b in enumerate(reply[1:], 1) if 0 < b <= 100]
-                print("  " + "; ".join(hits) if hits else "  none found")
-            else:
-                print(f"{label}: no reply ({err})")
+            sent = True
+            print(f"{label}: command sent (05 52 F0 FC 04)")
+            break
         except OSError as e:
-            print(f"{label}: error ({e})")
+            print(f"{label}: send failed ({e})")
         finally:
             dev.close()
-        if entered:
-            break
+    if not sent:
+        print("Could not send the update-mode command.")
+        return 1
+    print("\nWatching the USB bus for 10s for re-enumeration...")
+    newcomers = set()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        now = devset()
+        new = now - before
+        for n in new - newcomers:
+            newcomers.add(n)
+            print(f"  NEW DEVICE: {n[0]:04X}:{n[1]:04X} if{n[2]} "
+                  f"pg{n[3]:04X}:us{n[4]:04X}")
+    if not newcomers:
+        print("  nothing re-enumerated.")
+    print("\nIf a new device appeared, that is the bootloader/update identity")
+    print("the updater talks to. Unplug + flip the power switch to leave that mode.")
+    return 0
     if not entered:
         print("No interface answered the updater handshake.")
     print("\nIf the keyboard stopped typing, unplug it and flip the power")
