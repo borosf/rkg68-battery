@@ -27,13 +27,28 @@ battery percentage.
 
 ### If the reading is ambiguous
 
-This board generation has no publicly documented battery query command, so
-the app can capture the real one from the official RK software:
+This board generation has no publicly documented battery query command.
 
-1. `python rkg68battery.py listen --seconds 60`
-2. While it listens, open the official RK software and its battery screen.
-3. Share the captured log — the battery command/response pair will be in it,
-   and the `get` command can then report the exact percentage.
+1. `python rkg68battery.py probe` — scans report IDs 0x00-0x1F for readable
+   ones. Run it, note candidate bytes in 0-100, charge for 30 minutes, run it
+   again: the byte that moved is the battery level.
+
+## Capturing the official software's exchange
+
+Windows HID feature reports are not broadcast: another app cannot overhear
+the RK software talking to the keyboard. To see its battery query, capture at
+the USB level:
+
+1. Install [USBPcap](https://usbpcap.com/) and Wireshark.
+2. Start a USBPcap capture on the hub/port with the keyboard (wired).
+3. Open the official RK software and its battery screen.
+4. Stop the capture and filter for `usb.capdata` / SET_FEATURE and
+   GET_FEATURE packets on the keyboard device.
+5. The 65-byte `0A ...` packet sent before the battery number appears is the
+   query; the reply contains the level.
+
+Share the packet bytes and the exact query/response pair gets built into
+`get`.
 
 ### Manual experiments
 

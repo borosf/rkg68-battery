@@ -80,18 +80,33 @@ def send(dev, payload):
     return dev.send_feature_report(bytes(report))
 
 
+LAST_ERROR = None
+
+
 def get_feature(dev, report_id=REPORT_ID):
+    global LAST_ERROR
     try:
         return dev.get_feature_report(report_id, REPORT_LEN)
-    except OSError:
+    except OSError as e:
+        LAST_ERROR = f"report ID 0x{report_id:02X}: {e}"
         return None
 
 
+def read_feature_raw(dev, report_id, length=256):
+    try:
+        return dev.get_feature_report(report_id, length), None
+    except OSError as e:
+        return None, e
+
+
 def cmd_get(dev):
-    data = get_feature(dev)
+    data = get_feature(dev, REPORT_ID) or get_feature(dev, 0x00)
     if not data:
-        print("The keyboard did not answer a feature report read on report ID 0x0A.")
-        print("Run the 'listen' workflow below to capture the battery command.")
+        print("The keyboard did not answer a feature report read.")
+        if LAST_ERROR:
+            print(f"HID error -> {LAST_ERROR}")
+        print("Run 'probe' to find which report IDs are readable, or capture")
+        print("the official software's battery exchange with USBPcap (see README).")
         return 1
     print(f"Feature report 0x0A ({len(data)} bytes): {hexdump(data)}")
     print("\nCandidate battery bytes (0-100 in the payload):")
@@ -130,12 +145,32 @@ def cmd_listen(dev, seconds):
     return 0
 
 
+def cmd_probe(dev):
+    print("Reading feature reports on IDs 0x00-0x1F...")
+    answered = 0
+    for rid in range(0x00, 0x20):
+        data, err = read_feature_raw(dev, rid)
+        if data:
+            answered += 1
+            print(f"  0x{rid:02X} -> ({len(data)}B) {hexdump(data)}")
+    if not answered:
+        print("  none answered. Windows HID error on the last try:")
+        print(f"  {err}")
+        print("\nIf nothing is readable, the battery exchange has to be captured")
+        print("at the USB level: USBPcap + Wireshark while the official RK")
+        print("software shows its battery screen (see README 'Capturing').")
+    else:
+        print("\nLook for a byte in 0-100 that tracks your battery level;")
+        print("charge for a while and re-run 'probe' to see which byte moved.")
+    return 0
+
+
 def cmd_send(dev, hexstr):
     payload = bytes.fromhex(hexstr.replace(" ", ""))
     print(f"Sending feature report: 0A {hexdump(payload)}")
     send(dev, payload)
     time.sleep(0.3)
-    data = get_feature(dev)
+    data = get_feature(dev, REPORT_ID) or get_feature(dev, 0x00)
     if data:
         print(f"Reply: {hexdump(data)}")
     else:
@@ -145,8 +180,9 @@ def cmd_send(dev, hexstr):
 
 def main():
     p = argparse.ArgumentParser(description="RKG68 battery reader")
-    p.add_argument("command", choices=["get", "listen", "send"],
-                   help="get: read status | listen: capture traffic | send: raw experiment")
+    p.add_argument("command", choices=["get", "probe", "listen", "send"],
+                   help="get: read status | probe: scan readable reports | "
+                        "listen: capture traffic | send: raw experiment")
     p.add_argument("--seconds", type=int, default=30, help="listen duration")
     p.add_argument("--payload", help="hex payload for 'send' (without report ID)")
     args = p.parse_args()
@@ -177,6 +213,8 @@ def main():
     try:
         if args.command == "get":
             return cmd_get(dev)
+        if args.command == "probe":
+            return cmd_probe(dev)
         if args.command == "listen":
             return cmd_listen(dev, args.seconds)
         if args.command == "send":
