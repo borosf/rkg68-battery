@@ -99,6 +99,20 @@ def read_feature_raw(dev, report_id, length=256):
         return None, e
 
 
+def cmd_fwinfo(infos):
+    print("HID descriptors (read-only, no writes to the keyboard):")
+    for info in infos:
+        print(f"\ninterface={info.get('interface_number')} "
+              f"usage_page={info.get('usage_page'):04X} usage={info.get('usage'):04X}")
+        print(f"  vendor: {info['vendor_id']:04X}:{info['product_id']:04X} "
+              f"release: 0x{info.get('release_number', 0):04X}")
+        print(f"  manufacturer: {info.get('manufacturer_string')!r}")
+        print(f"  product:      {info.get('product_string')!r}")
+        print(f"  serial:       {info.get('serial_number')!r}")
+    print("\nSave this output; compare it after a firmware update.")
+    return 0
+
+
 def cmd_get(dev):
     data = get_feature(dev, REPORT_ID) or get_feature(dev, 0x00)
     if not data:
@@ -226,9 +240,10 @@ def cmd_send(infos, hexstr):
 
 def main():
     p = argparse.ArgumentParser(description="RKG68 battery reader")
-    p.add_argument("command", choices=["get", "probe", "listen", "send"],
+    p.add_argument("command", choices=["get", "probe", "listen", "send", "fwinfo"],
                    help="get: read status | probe: scan readable reports | "
-                        "listen: capture traffic | send: raw experiment")
+                        "listen: capture traffic | send: raw experiment | "
+                        "fwinfo: show descriptors")
     p.add_argument("--seconds", type=int, default=30, help="listen duration")
     p.add_argument("--payload", help="hex payload for 'send' (without report ID)")
     args = p.parse_args()
@@ -263,6 +278,8 @@ def main():
         finally:
             dev.close()
 
+    if args.command == "fwinfo":
+        return cmd_fwinfo(wired)
     if args.command == "listen":
         return cmd_listen(wired, args.seconds)
     if args.command == "send":
