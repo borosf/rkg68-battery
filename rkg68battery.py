@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""RKG68 battery reader.
+
+Talks to the Royal Kludge RKG68 keyboard over its wired USB-C configuration
+channel (HID feature reports, report ID 0x0A) and reports the battery level.
+
+The RKG68 firmware does not document a battery query command. Two workflows:
+
+  get      Safely reads feature report 0x0A and scans it for a battery level.
+  listen   Records all traffic on the configuration channel so you can capture
+           the battery command used by the official RK software (run their app,
+           open the battery screen, stop the listener, send me the log).
+
+The 2.4G dongle (25A7:FA70) has no battery protocol; plug the cable in.
+"""
+
+import argparse
+import sys
+import time
+
+try:
+    import hid
+except ImportError:
+    print("hidapi is missing. Install it with:\n    pip install hidapi")
+    sys.exit(1)
+
+REPORT_ID = 0x0A
+REPORT_LEN = 65
+
+WIRED_IDS = {
+    (0x258A, 0x0049): "RKG68 (258A:0049)",
+    (0x258A, 0x00E7): "RKG68 variant (258A:00E7)",
+    (0x258A, 0x013A): "RKG68 variant (258A:013A)",
+    (0x0C45, 0x8018): "RK68/RK855 Sonix (0C45:8018)",
+}
+DONGLE_IDS = {
+    (0x25A7, 0xFA70): "2.4G Wireless Receiver (no battery protocol on the dongle)",
+    (0x25A7, 0xFA61): "2.4G Wireless Receiver",
+}
+NAME_MATCHES = ("rk-g68", "rkg68", "rk68", "rk837", "rk855")
+
+
+def hexdump(data):
+    return " ".join(f"{b:02X}" for b in data)
+
+
+def find_devices():
+    wired, dongles = [], []
+    for info in hid.enumerate():
+        key = (info["vendor_id"], info["product_id"])
+        name = (info.get("product_string") or "").lower()
+        if key in WIRED_IDS or any(m in name for m in NAME_MATCHES):
+            wired.append(info)
+        elif key in DONGLE_IDS:
+            dongles.append(info)
+    return wired, dongles
+
+
+def open_config_interface(devices):
+    """Prefer the interface that accepts 65-byte feature reports
+    (usage page 0x01 / usage 0x80 on the G68)."""
+    for info in devices:
+        if info.get("usage_page") == 0x01 and info.get("usage") == 0x80:
+            return info
+    for info in devices:
+        return info
+    return None
+
+
+def open_path(path):
+    dev = hid.device()
+    dev.open_path(path)
+    return dev
+
+
+def send(dev, payload):
+    report = bytearray(REPORT_LEN)
+    report[0] = REPORT_ID
+    report[1 : 1 + len(payload)] = payload
+    return dev.send_feature_report(bytes(report))
+
+
+def get_feature(dev, report_id=REPORT_ID):
+    try:
+        return dev.get_feature_report(report_id, REPORT_LEN)
+    except OSError:
+        return None
+
+
+def cmd_get(dev):
+    data = get_feature(dev)
+    if not data:
+        print("The keyboard did not answer a feature report read on report ID 0x0A.")
+        print("Run the 'listen' workflow below to capture the battery command.")
+        return 1
+    print(f"Feature report 0x0A ({len(data)} bytes): {hexdump(data)}")
+    print("\nCandidate battery bytes (0-100 in the payload):")
+    hits = [f"byte {i + 1} = {b}% (0x{b:02X})" for i, b in enumerate(data[1:]) if 0 < b <= 100]
+    if hits:
+        print("  " + "; ".join(hits))
+    else:
+        print("  none found")
+    print("\nIf this looks ambiguous, use the 'listen' workflow:")
+    print("  1. python rkg68battery.py listen")
+    print("  2. open the official RK software and its battery screen")
+    print("  3. stop the listener and share the log")
+    return 0
+
+
+def cmd_listen(dev, seconds):
+    print(f"Listening on the configuration channel for {seconds}s...")
+    print("Now open the official RK software battery screen (or replug the keyboard).")
+    dev.set_nonblocking(True)
+    deadline = time.monotonic() + seconds
+    seen = 0
+    while time.monotonic() < deadline:
+        data = get_feature(dev)
+        if data is None:
+            try:
+                data = dev.read(REPORT_LEN, timeout_ms=200)
+            except OSError:
+                pass
+        if data:
+            seen += 1
+            ts = time.strftime("%H:%M:%S")
+            print(f"[{ts}] ({len(data)}B) {hexdump(data)}")
+        else:
+            time.sleep(0.2)
+    print(f"\nCaptured {seen} report(s). Share this output to map the battery command.")
+    return 0
+
+
+def cmd_send(dev, hexstr):
+    payload = bytes.fromhex(hexstr.replace(" ", ""))
+    print(f"Sending feature report: 0A {hexdump(payload)}")
+    send(dev, payload)
+    time.sleep(0.3)
+    data = get_feature(dev)
+    if data:
+        print(f"Reply: {hexdump(data)}")
+    else:
+        print("No feature-report reply.")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description="RKG68 battery reader")
+    p.add_argument("command", choices=["get", "listen", "send"],
+                   help="get: read status | listen: capture traffic | send: raw experiment")
+    p.add_argument("--seconds", type=int, default=30, help="listen duration")
+    p.add_argument("--payload", help="hex payload for 'send' (without report ID)")
+    args = p.parse_args()
+
+    wired, dongles = find_devices()
+    if not wired:
+        if dongles:
+            print("Only the 2.4G dongle is present.")
+            print("The dongle does not expose battery data; connect the keyboard")
+            print("with the USB-C cable and rerun.")
+        else:
+            print("No RKG68 found. Plug it in via USB-C and rerun.")
+        return 1
+
+    for info in wired:
+        print(f"Found: {info.get('product_string') or 'device'} "
+              f"[{info['vendor_id']:04X}:{info['product_id']:04X}] "
+              f"usage_page={info.get('usage_page')} usage={info.get('usage')} "
+              f"interface={info.get('interface_number')}")
+
+    target = open_config_interface(wired)
+    try:
+        dev = open_path(target["path"])
+    except OSError as e:
+        print(f"Could not open the device: {e}")
+        return 1
+
+    try:
+        if args.command == "get":
+            return cmd_get(dev)
+        if args.command == "listen":
+            return cmd_listen(dev, args.seconds)
+        if args.command == "send":
+            if not args.payload:
+                print("'send' needs --payload HEX")
+                return 1
+            return cmd_send(dev, args.payload)
+    finally:
+        dev.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
