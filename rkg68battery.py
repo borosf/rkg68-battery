@@ -92,7 +92,9 @@ def get_feature(dev, report_id=REPORT_ID):
         return None
 
 
-def read_feature_raw(dev, report_id, length=256):
+def read_feature_raw(dev, report_id, length=2050):
+    """Windows HidD_GetFeature fails if the buffer is smaller than the
+    board's declared feature report size, so read big."""
     try:
         return dev.get_feature_report(report_id, length), None
     except OSError as e:
@@ -114,26 +116,19 @@ def cmd_fwinfo(infos):
 
 
 def cmd_get(dev):
-    data = get_feature(dev, REPORT_ID) or get_feature(dev, 0x00)
-    if not data:
-        print("The keyboard did not answer a feature report read.")
-        if LAST_ERROR:
-            print(f"HID error -> {LAST_ERROR}")
-        print("Run 'probe' to find which report IDs are readable, or capture")
-        print("the official software's battery exchange with USBPcap (see README).")
-        return 1
-    print(f"Feature report 0x0A ({len(data)} bytes): {hexdump(data)}")
-    print("\nCandidate battery bytes (0-100 in the payload):")
-    hits = [f"byte {i + 1} = {b}% (0x{b:02X})" for i, b in enumerate(data[1:]) if 0 < b <= 100]
-    if hits:
-        print("  " + "; ".join(hits))
-    else:
-        print("  none found")
-    print("\nIf this looks ambiguous, use the 'listen' workflow:")
-    print("  1. python rkg68battery.py listen")
-    print("  2. toggle charging, lighting, or the official RK software's battery screen")
-    print("  3. stop the listener and share the log")
-    return 0
+    for rid in (0x05, REPORT_ID, 0x00):
+        data, err = read_feature_raw(dev, rid)
+        if data:
+            print(f"Feature report 0x{rid:02X} ({len(data)} bytes): {hexdump(data)}")
+            print("\nCandidate battery bytes (0-100 in the payload):")
+            hits = [f"byte {i + 1} = {b}% (0x{b:02X})" for i, b in enumerate(data[1:]) if 0 < b <= 100]
+            print("  " + "; ".join(hits) if hits else "  none found")
+            print("\nCharge for 30 minutes and re-run: the byte that moved is the level.")
+            return 0
+    print("No feature report answered even with large buffers.")
+    if err:
+        print(f"HID error -> {err}")
+    return 1
 
 
 def cmd_listen(infos, seconds):
