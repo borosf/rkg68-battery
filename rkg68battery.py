@@ -151,6 +151,18 @@ def read_feature_raw(dev, report_id, length=2050):
         return None, e
 
 
+def cmd_list():
+    print("All HID devices on the system:")
+    for info in hid.enumerate():
+        print(f"  {info['vendor_id']:04X}:{info['product_id']:04X} "
+              f"if{info.get('interface_number')} "
+              f"pg{info.get('usage_page', 0):04X}:us{info.get('usage', 0):04X} "
+              f"rel={info.get('release_number', 0):04X} "
+              f"{info.get('manufacturer_string') or ''!r} "
+              f"{info.get('product_string') or ''!r}")
+    return 0
+
+
 def cmd_fwinfo(infos):
     print("HID descriptors (read-only, no writes to the keyboard):")
     for info in infos:
@@ -285,7 +297,7 @@ def cmd_send(infos, hexstr):
 
 def main():
     p = argparse.ArgumentParser(description="RKG68 battery reader")
-    p.add_argument("command", choices=["get", "probe", "listen", "send", "fwinfo", "handshake"],
+    p.add_argument("command", choices=["get", "probe", "listen", "send", "fwinfo", "handshake", "list"],
                    help="get: read status | probe: scan readable reports | "
                         "listen: capture traffic | send: raw experiment | "
                         "fwinfo: show descriptors | handshake: updater-style query")
@@ -327,6 +339,8 @@ def main():
         return cmd_fwinfo(wired)
     if args.command == "handshake":
         return cmd_handshake(wired)
+    if args.command == "list":
+        return cmd_list()
     if args.command == "listen":
         return cmd_listen(wired, args.seconds)
     if args.command == "send":
