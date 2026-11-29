@@ -3,6 +3,26 @@
 Windows command-line app that reads the battery level of a Royal Kludge
 RKG68 keyboard over its wired USB-C connection.
 
+## Investigation result (hardware-tested)
+
+Tested against an RKG68 (`258A:0049`, tri-mode RGB, S/N starting with `2`),
+before and after a firmware update to the latest G68 package:
+
+- The board is **write-only**: no HID feature report is readable on any
+  report ID, on any interface (`probe`). This matches the RK84 protocol
+  analysis (keylume): the vendor app never calls `HidD_GetFeature`.
+- The board pushes **no status/battery input reports** on any interface,
+  including replug, power-cycle, and mode toggles (`listen`).
+- The vendor's own configuration software for the G68 shows **no battery
+  level anywhere**, on current firmware.
+
+Conclusion: this firmware generation never reports battery data over
+wired USB, and no update available for it changes that. Battery percentage
+is not obtainable from this board; the spacebar charging LED is the only
+indicator. The tool remains useful as a diagnostic (`fwinfo`, `probe`,
+`listen`) and will report a level automatically if a future firmware
+revision starts exposing one.
+
 ## Why USB-C only
 
 The RKG68 exposes its configuration channel (65-byte HID feature reports,
